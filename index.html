@@ -595,6 +595,12 @@
     <div class="modal-head"><h3>🎯 Eğitim Etkinlik Değerlendirmesi</h3><button class="modal-x" onclick="closeDeger()">✕</button></div>
     <div class="modal-body">
       <div class="info" id="degerInfo"></div>
+      <div class="sec-title">Sınav (yapıldıysa)</div>
+      <div class="frow">
+        <div class="fgroup"><label>Ön sınav puanı</label><input type="number" id="dSinavOn" min="0" max="100" placeholder="—"></div>
+        <div class="fgroup"><label>Son sınav puanı</label><input type="number" id="dSinavSon" min="0" max="100" placeholder="—" oninput="sinavOnerisi()"></div>
+        <div class="fgroup"><label>Geçme puanı</label><input type="number" id="dSinavGecme" min="0" max="100" value="70" oninput="sinavOnerisi()"></div>
+      </div>
       <div class="sec-title">Etkinlik Değerlendirme (eğitim sonrası uygulama)</div>
       <div class="frow">
         <div class="fgroup"><label>İşinde uygulandı mı?</label>
@@ -970,7 +976,7 @@ async function loadAll(notify){
     });
     POL=[..._pm.values()];
     HEDEF=new Map(hedefRows.filter(r=>r.hedef!=null).map(r=>[r.id,+r.hedef]));
-    DEGER=new Map(degerRows.map(r=>[r.uid,r]));
+    DEGER=new Map(degerRows.map(r=>[r.uid,{...r,..._degerEk(r.uid)}]));
     PDEGER=new Map(polDegerRows.map(r=>[r.id,r]));
     PLAN=new Map(planRows.map(r=>[r.id,r]));
     // ALINDI mi? LeanSys'te plan satirinin "Gerceklesme" kutucugu, egitim
@@ -2550,6 +2556,9 @@ function openDeger(uid){
   document.getElementById('dHedef').value=d.etk_hedef||(yeni?'Evet':'');
   document.getElementById('dPerformans').value=d.etk_performans||(yeni?'Evet':'');
   document.getElementById('dAciklama').value=d.etk_aciklama||'';
+  document.getElementById('dSinavOn').value=d.sinav_on??r.not_once??'';
+  document.getElementById('dSinavSon').value=d.sinav_son??r.not_sonra??'';
+  document.getElementById('dSinavGecme').value=d.sinav_gecme??70;
   document.getElementById('dSonuc').value=d.etkinlik_sonuc||(yeni?'Etkili':'');
   document.getElementById('dTekrarTarih').value=d.tekrar_egitim_tarihi||'';
   document.getElementById('dTekrarKonu').value=d.tekrar_konu||(r.konu||'');
@@ -2569,6 +2578,13 @@ function sonucOnerisi(){
   const sel=document.getElementById('dSonuc');
   if(!sel.value){ sel.value=s; degerSonucToggle(); }
 }
+// Son sınav puanından etkinlik sonucu önerisi (kullanıcı değiştirebilir)
+function sinavOnerisi(){
+  const son=document.getElementById('dSinavSon').value, g=+document.getElementById('dSinavGecme').value||70;
+  if(son==='')return;
+  document.getElementById('dSonuc').value=(+son>=g)?'Etkili':'Etkili Değil'; degerSonucToggle();
+}
+const _puan=v=>(v===''||v==null||isNaN(+v))?null:+v;
 function degerSonucToggle(){
   const s=document.getElementById('dSonuc').value;
   document.getElementById('tekrarBox').style.display=(s==='Etkili Değil'||s==='Kısmen Etkili')?'block':'none';
@@ -2583,6 +2599,9 @@ async function kaydetDeger(){
     etk_hedef:document.getElementById('dHedef').value||null,
     etk_performans:document.getElementById('dPerformans').value||null,
     etk_aciklama:document.getElementById('dAciklama').value.trim()||null,
+    sinav_on:_puan(document.getElementById('dSinavOn').value),
+    sinav_son:_puan(document.getElementById('dSinavSon').value),
+    sinav_gecme:_puan(document.getElementById('dSinavGecme').value),
     etkinlik_sonuc:sonuc,
     tekrar_egitim_tarihi:(_planli(sonuc)?(document.getElementById('dTekrarTarih').value||null):null),
     tekrar_konu:(_planli(sonuc)?(document.getElementById('dTekrarKonu').value.trim()||null):null),
@@ -2593,9 +2612,7 @@ async function kaydetDeger(){
   DEGER.set(_modalUid,rec);
   closeDeger(); renderEgt(); renderDash();
   try{
-    await fetch(`${SUPA}/rest/v1/egt_degerlendirme?on_conflict=uid`,{method:'POST',
-      headers:{apikey:ANON,Authorization:'Bearer '+ANON,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=minimal'},
-      body:JSON.stringify([rec])});
+    await _degerYaz([rec]);
     toast('📋 Değerlendirme kaydedildi','#16a34a',1800);
   }catch(e){toast('❌ Kaydedilemedi (tablo oluşturuldu mu?): '+e.message,'#dc2626',5000);}
 }
@@ -2605,6 +2622,7 @@ async function silDeger(){
   try{
     await fetch(`${SUPA}/rest/v1/egt_degerlendirme?uid=eq.${encodeURIComponent(uid)}`,{method:'DELETE',
       headers:{apikey:ANON,Authorization:'Bearer '+ANON}});
+    await _degerEkSil(uid);
     toast('🗑 Değerlendirme silindi','#64748b',1500);
   }catch(e){toast('❌ Silinemedi: '+e.message,'#dc2626',4000);}
 }
@@ -2891,11 +2909,23 @@ function polBulkUpdate(){
   bar.style.display=_polSel.size?'flex':'none';
   document.getElementById('polSelCount').textContent=_polSel.size+' seçili';
 }
+// egt_degerlendirme tablosunda olmayan alanlar egt_ayar'da eğitim başına ayrı satırda: anahtar 'egt_deger|<uid>', deger JSON metin
+const DEGER_EK=['etkinlik_sonuc','tekrar_egitim_tarihi','sinav_on','sinav_son','sinav_gecme'];
+function _degerEk(uid){try{const v=AYAR['egt_deger|'+uid];return v?JSON.parse(v):{};}catch(e){return {};}}
+async function _degerYaz(recs){
+  const ana=recs.map(r=>{const o={...r};DEGER_EK.forEach(k=>delete o[k]);return o;});
+  const ek=recs.map(r=>{const o={};DEGER_EK.forEach(k=>{if(r[k]!=null&&r[k]!=='')o[k]=r[k];});const v=JSON.stringify(o);AYAR['egt_deger|'+r.uid]=v;return{anahtar:'egt_deger|'+r.uid,deger:v};});
+  await _batchUpsert('egt_degerlendirme',ana,'uid');
+  await _batchUpsert('egt_ayar',ek,'anahtar');
+}
+async function _degerEkSil(uid){delete AYAR['egt_deger|'+uid];
+  await fetch(`${SUPA}/rest/v1/egt_ayar?anahtar=eq.${encodeURIComponent('egt_deger|'+uid)}`,{method:'DELETE',headers:{apikey:ANON,Authorization:'Bearer '+ANON}});}
 async function _batchUpsert(table,rows,conflict){
   for(let i=0;i<rows.length;i+=200){
-    await fetch(`${SUPA}/rest/v1/${table}?on_conflict=${conflict}`,{method:'POST',
+    const res=await fetch(`${SUPA}/rest/v1/${table}?on_conflict=${conflict}`,{method:'POST',
       headers:{apikey:ANON,Authorization:'Bearer '+ANON,'Content-Type':'application/json','Prefer':'resolution=merge-duplicates,return=minimal'},
       body:JSON.stringify(rows.slice(i,i+200))});
+    if(!res.ok)throw new Error(table+': '+res.status+' '+(await res.text()).slice(0,160));
   }
 }
 async function topluHedef(sev){
@@ -3059,7 +3089,7 @@ async function silHedefByKey(key){HEDEF.delete(key);renderPol();openChanges();up
 async function silPolDegerById(id){PDEGER.delete(id);renderPol();openChanges();updateChgCount();
   try{await fetch(`${SUPA}/rest/v1/egt_polivalans_deger?id=eq.${encodeURIComponent(id)}`,{method:'DELETE',headers:{apikey:ANON,Authorization:'Bearer '+ANON}});}catch(e){}}
 async function silDegerByUid(uid){DEGER.delete(uid);renderEgt();renderDash();openChanges();updateChgCount();
-  try{await fetch(`${SUPA}/rest/v1/egt_degerlendirme?uid=eq.${encodeURIComponent(uid)}`,{method:'DELETE',headers:{apikey:ANON,Authorization:'Bearer '+ANON}});}catch(e){}}
+  try{await fetch(`${SUPA}/rest/v1/egt_degerlendirme?uid=eq.${encodeURIComponent(uid)}`,{method:'DELETE',headers:{apikey:ANON,Authorization:'Bearer '+ANON}});await _degerEkSil(uid);}catch(e){}}
 async function silTumDegisiklik(){
   if(!confirm('TÜM kendi değişiklikleriniz (manuel kayıtlar, hedefler, değerlendirmeler, planlar) silinecek. Emin misiniz?'))return;
   const manPolIds=POL.filter(r=>r.kaynak==='manuel').map(r=>r.pol_inckey);
@@ -3075,6 +3105,8 @@ async function silTumDegisiklik(){
     await fetch(`${SUPA}/rest/v1/egt_hedef?id=neq.__zzz__`,{method:'DELETE',headers:H});
     await fetch(`${SUPA}/rest/v1/egt_polivalans_deger?id=neq.__zzz__`,{method:'DELETE',headers:H});
     await fetch(`${SUPA}/rest/v1/egt_degerlendirme?uid=neq.__zzz__`,{method:'DELETE',headers:H});
+    await fetch(`${SUPA}/rest/v1/egt_ayar?anahtar=like.${encodeURIComponent('egt_deger|*')}`,{method:'DELETE',headers:H});
+    Object.keys(AYAR).filter(k=>k.startsWith('egt_deger|')).forEach(k=>delete AYAR[k]);
     await fetch(`${SUPA}/rest/v1/egt_plan?id=neq.__zzz__`,{method:'DELETE',headers:H});
     toast('🗑 Tüm değişiklikleriniz silindi','#64748b',2200);
   }catch(e){toast('Bazıları silinemedi: '+e.message,'#dc2626',4000);}
@@ -3469,7 +3501,7 @@ async function topluOtoDeger(){
   const rows=aday.map(r=>({uid:r.uid,etk_uygulama:'Evet',etk_hedef:'Evet',etk_performans:'Evet',
     etkinlik_sonuc:'Etkili',deger_tarihi:(r.kayit_tarih||r.plan_tarih||bugun()),degerlendiren:(r.egitici||'Otomatik')}));
   rows.forEach(rec=>DEGER.set(rec.uid,rec)); renderEgt(); renderDash(); updateChgCount();
-  try{await _batchUpsert('egt_degerlendirme',rows,'uid');toast(`✅ ${rows.length} eğitim otomatik değerlendirildi (eğitim tarihi · eğitici)`,'#16a34a',2500);}
+  try{await _degerYaz(rows);toast(`✅ ${rows.length} eğitim otomatik değerlendirildi (eğitim tarihi · eğitici)`,'#16a34a',2500);}
   catch(e){toast('❌ '+e.message,'#dc2626',5000);}
 }
 async function topluOtoPolDeger(){
@@ -3539,6 +3571,7 @@ function _egtRowDetay(r){
   let dgrBtn;
   if(dv){const s=dv.etkinlik_sonuc;if(s==='Etkili Değil')dgrBtn=`<button class="btn-dgr" style="background:#fee2e2;color:#991b1b;" onclick="openDeger('${esc(r.uid)}')">⚠ Etkili Değil${dv.tekrar_egitim_tarihi?' → '+esc(dv.tekrar_egitim_tarihi):''}</button>`;else if(s==='Kısmen Etkili')dgrBtn=`<button class="btn-dgr" style="background:#fef3c7;color:#92400e;" onclick="openDeger('${esc(r.uid)}')">◐ Kısmen</button>`;else dgrBtn=`<button class="btn-dgr done" onclick="openDeger('${esc(r.uid)}')">✓ ${esc(s||'Değerlendirildi')}</button>`;}
   else dgrBtn=`<button class="btn-dgr" onclick="openDeger('${esc(r.uid)}')">Değerlendir</button>`;
+  if(dv&&dv.sinav_son!=null)dgrBtn+=`<br><span class="muted" style="font-size:.8em;">📝 Sınav ${esc(String(dv.sinav_son))}</span>`;
   if(dv&&dv.deger_tarihi)dgrBtn+=`<br><span class="muted" style="font-size:.8em;">📅 ${esc(dv.deger_tarihi)}</span>`;
   const isManuel=r.kaynak==='manuel';
   const chkCell=isManuel?`<td><input type="checkbox" ${_egtSel.has(r.uid)?'checked':''} onchange="toggleEgtSel('${escAttr(r.uid)}',this.checked)" style="cursor:pointer;accent-color:#7c3aed;"></td>`:'<td></td>';
@@ -3691,7 +3724,7 @@ async function refreshFromLeanSys(){
 function exportXlsx(which){
   let rows,name;
   if(which==='pol'){rows=polFiltered().map(r=>{const mevcut=+r.yetenek||0;const h=HEDEF.get(hedefKey(r))||'';const gap=h?h-mevcut:0;const pd=PDEGER.get(hedefKey(r))||{};const pl=PLAN.get(hedefKey(r))||{};return{Personel:r.personel,Lokasyon:r.lokasyon,Departman:r.departman,'Proses Grubu':r.makinegrup_adi,'Makine/Konu':r.makine_adi,Kod:r.makine_kodu,Mevcut:mevcut,Hedef:h||'',Durum:!h?'':(gap<=0?'Yeterli':gap+' seviye eksik'),'Gerekli Eğitim':gap>0?egitimOneri(mevcut,h):'','Değerlendirme Tarihi':pd.deger_tarihi||'','Değerlendirme Seviyesi':pd.hesaplanan_seviye||'','Değerlendiren':pd.degerlendiren||'','Planlanan Eğitim Konusu':pl.konu||'','Planlanan Eğitim Tarihi':pl.plan_tarih||'','Planlanan Tür':pl.tur||'','Planlanan Eğitici':pl.egitici||''};});name='polivalans';}
-  else if(which==='egt'){rows=egtFiltered().map(r=>{const d=DEGER.get(r.uid)||{};return{Yıl:r.yil,Lokasyon:r.lokasyon,Konu:r.konu,Tür:r.turu,'Plan Tarihi':r.plan_tarih,'Gerçekleşme Tarihi':r.kayit_tarih,Süre:r.sure,Personel:r.personel,Eğitici:r.egitici,Durum:r.gerceklesme?'Gerçekleşti':'Bekliyor','Sınav Notu':r.not_sonra,'Sınav Öncesi':r.not_once,'Değ. Yöntemi':r.degerlendirme||'','Ölçüm Öncesi':r.onceki_olcum||'','Ölçüm Sonrası':r.yeni_olcum||'','Uygulandı':d.etk_uygulama||'','Hedefe Ulaşım':d.etk_hedef||'','Performans':d.etk_performans||'','Etkinlik Sonucu':d.etkinlik_sonuc||'','Tekrar Eğitim Tarihi':d.tekrar_egitim_tarihi||'','Etkinlik Açıklama':d.etk_aciklama||'','Değerlendiren':d.degerlendiren||''};});name='egitim';}
+  else if(which==='egt'){rows=egtFiltered().map(r=>{const d=DEGER.get(r.uid)||{};return{Yıl:r.yil,Lokasyon:r.lokasyon,Konu:r.konu,Tür:r.turu,'Plan Tarihi':r.plan_tarih,'Gerçekleşme Tarihi':r.kayit_tarih,Süre:r.sure,Personel:r.personel,Eğitici:r.egitici,Durum:r.gerceklesme?'Gerçekleşti':'Bekliyor','Sınav Notu':r.not_sonra,'Sınav Öncesi':r.not_once,'Değ. Yöntemi':r.degerlendirme||'','Ölçüm Öncesi':r.onceki_olcum||'','Ölçüm Sonrası':r.yeni_olcum||'','Uygulandı':d.etk_uygulama||'','Hedefe Ulaşım':d.etk_hedef||'','Performans':d.etk_performans||'','Ön Sınav':d.sinav_on??'','Son Sınav':d.sinav_son??'','Etkinlik Sonucu':d.etkinlik_sonuc||'','Tekrar Eğitim Tarihi':d.tekrar_egitim_tarihi||'','Etkinlik Açıklama':d.etk_aciklama||'','Değerlendiren':d.degerlendiren||''};});name='egitim';}
   else{rows=(window._almayan||[]).map(v=>({Personel:v.ad,Departman:v.dept,Lokasyon:v.lok}));name='egitim_almayanlar';}
   const ws=XLSX.utils.json_to_sheet(rows);const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,name);
   XLSX.writeFile(wb,name+'_'+new Date().toISOString().slice(0,10)+'.xlsx');
